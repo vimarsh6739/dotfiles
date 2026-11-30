@@ -23,6 +23,10 @@ return {
   },
   'tpope/vim-fugitive',
   {
+    'teamtype/teamtype-nvim',
+    lazy = false,
+  },
+  {
     -- MLIR and TableGen syntax support
     name = 'mlir-tablegen-syntax',
     dir = vim.fn.stdpath 'config',
