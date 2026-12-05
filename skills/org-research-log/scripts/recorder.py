@@ -70,6 +70,34 @@ class CodexEngine:
         return Response(id=None,model="codex",message=Message.assistant([TextPart(answer)]),finish_reason="stop",usage=usage)
 
 
+class ClaudeEngine:
+    def complete(self, request):
+        def text(parts):
+            return "".join(part.text for part in parts if isinstance(part, TextPart))
+
+        system = request.system or ""
+        messages = [{"role": msg.role, "content": text(msg.parts)} for msg in request.messages]
+        command = ["claude", "-p", "--output-format", "json", "--tools", "",
+                   "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+                   "--setting-sources", "", "--system-prompt",
+                   system if isinstance(system, str) else text(system)]
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run(command, cwd=directory, input=json.dumps(messages),
+                                 text=True, capture_output=True, timeout=200)
+        if run.returncode:
+            raise RuntimeError("Claude Code recorder failed. Check CLI sign-in and usage limits.")
+        data = json.loads(run.stdout)
+        if data.get("is_error") or not isinstance(data.get("result"), str):
+            raise RuntimeError("Claude Code returned no usable recorder result")
+        counts = data.get("usage") or {}
+        inputs = sum(counts.get(k, 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                "cache_creation_input_tokens"))
+        outputs = counts.get("output_tokens", 0)
+        return Response(id=data.get("uuid"), model="claude-code",
+                        message=Message.assistant([TextPart(data["result"])]), finish_reason="stop",
+                        usage=Usage(input_tokens=inputs, output_tokens=outputs, total_tokens=inputs+outputs))
+
+
 def context(path, exchange):
     if not path.exists():
         return ""
@@ -86,6 +114,8 @@ def plan(exchange, source, turn, day, path=NOTEBOOK):
     config = engine_config()
     if config["backend"] == "codex":
         engine, name = CodexEngine(), "codex"
+    elif config["backend"] == "claude":
+        engine, name = ClaudeEngine(), "claude-code"
     elif config["backend"] == "endpoint":
         engine, name = EndpointEngine(config), config["model"]
     else:
