@@ -25,6 +25,8 @@ if args.provider not in ("codex", "claude"):
     config = dict(backend="endpoint", model=args.model, base_url=args.base_url or url)
     if args.token_env or token:
         config["bearer_env"] = args.token_env or token
+elif args.provider == "claude" and args.model and not (args.base_url or args.token_env):
+    config["model"] = args.model
 elif args.model or args.base_url or args.token_env:
     parser.error("CLI backends use their local CLI configuration")
 path = Path.home()/".config/org-research-log/backend.json"

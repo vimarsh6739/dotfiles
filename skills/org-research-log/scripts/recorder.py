@@ -8,10 +8,9 @@ from pathlib import Path
 from typing import Literal
 
 import dspy
-from dspy.lm15 import Message, Response, TextPart, Usage
 from pydantic import BaseModel, Field
 
-from backend import EndpointEngine, engine_config
+from backend import EndpointEngine, chat_messages, completion, engine_config
 from capture import NOTEBOOK, save
 
 
@@ -46,11 +45,6 @@ class Record(dspy.Signature):
 
 class CodexEngine:
     def complete(self, request):
-        def words(parts):
-            return "".join(p.text for p in parts if isinstance(p, TextPart))
-        system = request.system or ""
-        messages = [{"role":"system","content":system if isinstance(system,str) else words(system)}]
-        messages.extend({"role":m.role,"content":words(m.parts)} for m in request.messages)
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "answer"
             command = ["codex","exec","--json","--ephemeral","--ignore-user-config","--skip-git-repo-check",
@@ -58,7 +52,7 @@ class CodexEngine:
                        "-c","project_doc_max_bytes=0","-c",'approval_policy="never"',
                        "-C",directory,"-o",str(output),"-"]
             env = {k:v for k,v in os.environ.items() if k not in ("OPENAI_API_KEY","CODEX_API_KEY")}
-            result = subprocess.run(command, input="Return only the requested DSPy output. Use no tools.\n"+json.dumps(messages),
+            result = subprocess.run(command, input="Return only the requested DSPy output. Use no tools.\n"+json.dumps(chat_messages(request)),
                                     text=True, capture_output=True, timeout=200, env=env)
             if result.returncode:
                 raise RuntimeError("codex exec failed: "+result.stderr[-1200:])
@@ -66,21 +60,21 @@ class CodexEngine:
             events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
             counts = next(e["usage"] for e in reversed(events) if e.get("type")=="turn.completed")
             inputs, outputs = counts["input_tokens"], counts["output_tokens"]
-            usage = Usage(input_tokens=inputs, output_tokens=outputs, total_tokens=inputs+outputs)
-        return Response(id=None,model="codex",message=Message.assistant([TextPart(answer)]),finish_reason="stop",usage=usage)
+        return completion("codex", answer, inputs, outputs)
 
 
 class ClaudeEngine:
-    def complete(self, request):
-        def text(parts):
-            return "".join(part.text for part in parts if isinstance(part, TextPart))
+    def __init__(self, model=None):
+        self.model = model
 
-        system = request.system or ""
-        messages = [{"role": msg.role, "content": text(msg.parts)} for msg in request.messages]
+    def complete(self, request):
+        system, *messages = chat_messages(request)
         command = ["claude", "-p", "--output-format", "json", "--tools", "",
                    "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                    "--setting-sources", "", "--system-prompt",
-                   system if isinstance(system, str) else text(system)]
+                   system["content"]]
+        if self.model:
+            command.extend(["--model", self.model])
         with tempfile.TemporaryDirectory() as directory:
             run = subprocess.run(command, cwd=directory, input=json.dumps(messages),
                                  text=True, capture_output=True, timeout=200)
@@ -93,9 +87,7 @@ class ClaudeEngine:
         inputs = sum(counts.get(k, 0) for k in ("input_tokens", "cache_read_input_tokens",
                                                 "cache_creation_input_tokens"))
         outputs = counts.get("output_tokens", 0)
-        return Response(id=data.get("uuid"), model="claude-code",
-                        message=Message.assistant([TextPart(data["result"])]), finish_reason="stop",
-                        usage=Usage(input_tokens=inputs, output_tokens=outputs, total_tokens=inputs+outputs))
+        return completion(self.model or "claude-code", data["result"], inputs, outputs, data.get("uuid"))
 
 
 def context(path, exchange):
@@ -115,7 +107,7 @@ def plan(exchange, source, turn, day, path=NOTEBOOK):
     if config["backend"] == "codex":
         engine, name = CodexEngine(), "codex"
     elif config["backend"] == "claude":
-        engine, name = ClaudeEngine(), "claude-code"
+        engine, name = ClaudeEngine(config.get("model")), config.get("model", "claude-code")
     elif config["backend"] == "endpoint":
         engine, name = EndpointEngine(config), config["model"]
     else:
