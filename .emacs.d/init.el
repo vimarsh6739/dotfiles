@@ -16,3 +16,9 @@
  ;; Your init file should contain only one such instance.
  ;; If there is more than one, they won't work right.
  )
+
+
+;; Research notebook and human-authored Org-roam notes.
+(let ((setup (expand-file-name "~/dotfiles/skills/org-research-log/research-roam.el")))
+  (when (and (file-readable-p setup) (locate-library "org-roam"))
+    (load setup nil t)))

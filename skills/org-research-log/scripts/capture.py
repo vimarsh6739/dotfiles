@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+import uuid
 from datetime import date
 from pathlib import Path
 
@@ -32,6 +33,33 @@ def string(value, label, multiline=False):
     return value if multiline else value.strip()
 
 
+def topic_drawer(section, title):
+    identity = f"org-research-log/{section}/{title.casefold()}"
+    return [":PROPERTIES:", f":ID: {uuid.uuid5(uuid.NAMESPACE_URL, identity)}", ":END:"]
+
+
+def id_links(line):
+    return re.sub(r"\[\[#(rl-[a-z0-9-]+)\]", r"[[id:\1]", line)
+
+
+def migrate(lines):
+    """Upgrade the recorder's original format in place, preserving custom anchors and quotes."""
+    section = None
+    upgraded = []
+    for i, line in enumerate(lines):
+        upgraded.append(line if line.startswith(":") else id_links(line))
+        if line.startswith("* "):
+            section = line[2:]
+        elif section == DAILY and line.startswith(":CUSTOM_ID: rl-"):
+            node_id = line.replace(":CUSTOM_ID:", ":ID:", 1)
+            if lines[i-1] == ":PROPERTIES:" and lines[i+1:i+2] != [node_id]:
+                upgraded.append(node_id)
+        elif section in (IDEAS, PAPERS) and line.startswith("** "):
+            if lines[i+1:i+2] != [":PROPERTIES:"]:
+                upgraded.extend(topic_drawer(section, line[3:]))
+    lines[:] = upgraded
+
+
 def group_bounds(lines, section, group):
     """Find or insert a second-level headline. Days descend and topics sort by name."""
     first = lines.index(f"* {section}") + 1
@@ -42,12 +70,16 @@ def group_bounds(lines, section, group):
         name = lines[start][3:].casefold()
         if name == target:
             stop = headers[index + 1] if index + 1 < len(headers) else end
-            return start + 1, stop
+            body = start + 1
+            if lines[body:body+1] == [":PROPERTIES:"]:
+                body = lines.index(":END:", body, stop) + 1
+            return body, stop
         if (section == DAILY and name < target) or (section != DAILY and name > target):
             end = start
             break
-    lines[end:end] = [f"** {group}", ""]
-    return end + 1, end + 2
+    drawer = [] if section == DAILY else topic_drawer(section, group)
+    lines[end:end] = [f"** {group}", *drawer, ""]
+    return end + len(drawer) + 1, end + len(drawer) + 2
 
 
 def update_view(lines, section, group, takeaway, day, link):
@@ -83,8 +115,8 @@ def capture(lines, item):
     note = string(item.get("note"), "note", multiline=True)
     anchor = f"rl-{key}"
     marker = f":CUSTOM_ID: {anchor}"
-    entry = [f"*** {title}  :{kind}:", ":PROPERTIES:", marker, f":SOURCE: {source}", ":END:"]
-    entry.extend("  " + line for line in note.splitlines())
+    entry = [f"*** {title}  :{kind}:", ":PROPERTIES:", marker, f":ID: {anchor}", f":SOURCE: {source}", ":END:"]
+    entry.extend("  " + id_links(line) for line in note.splitlines())
     if "quote" in item:
         quote = string(item["quote"], "quote", multiline=True)
         entry.append("")
@@ -101,7 +133,7 @@ def capture(lines, item):
         separator = [""] if start < end and lines[start] else []
         lines[start:start] = entry + separator
 
-    link = f"[[#{anchor}][evidence]]"
+    link = f"[[id:{anchor}][evidence]]"
     for field, section in (("papers", PAPERS), ("ideas", IDEAS)):
         updates = item.get(field, {})
         if not isinstance(updates, dict):
@@ -115,7 +147,7 @@ def capture(lines, item):
                 reason = string(takeaway["reason"], "reason for branching")
                 if parent == anchor or f":CUSTOM_ID: {parent}" not in lines:
                     raise ValueError("a branch needs a distinct, existing parent entry")
-                origin = f"Branched from [[#{parent}][original entry]]. {reason}"
+                origin = f"Branched from [[id:{parent}][original entry]]. {reason}"
                 first, last = group_bounds(lines, IDEAS, title)
                 prior = [line for line in lines[first:last] if line.startswith("Branched from ")]
                 if prior and prior != [origin]:
@@ -123,7 +155,7 @@ def capture(lines, item):
                 if not prior:
                     lines[last:last] = [origin, ""]
                 takeaway = takeaway["summary"]
-            update_view(lines, section, title, string(takeaway, "update"), day, link)
+            update_view(lines, section, title, id_links(string(takeaway, "update")), day, link)
     return anchor
 
 
@@ -139,6 +171,7 @@ def save(path, items):
         for section in (DAILY, PAPERS, IDEAS):
             if lines.count(f"* {section}") != 1:
                 raise ValueError(f"expected exactly one '* {section}' heading in {path}")
+        migrate(lines)
         anchors = [capture(lines, item) for item in items]
         new = "\n".join(lines) + "\n"
         if new != old:
